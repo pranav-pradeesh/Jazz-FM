@@ -363,7 +363,8 @@ export function RequestFormPanel({
             />
             <input
               id="req-youtube-url"
-              type="url"
+              type="text"
+              inputMode="url"
               required
               value={youtubeUrl}
               onChange={(e) => {

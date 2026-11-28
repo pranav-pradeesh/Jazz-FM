@@ -386,7 +386,8 @@ export function AdminStudioPanel({
               aria-hidden="true"
             />
             <input
-              type="url"
+              type="text"
+              inputMode="url"
               required
               value={directUrl}
               onChange={(e) => setDirectUrl(e.target.value)}

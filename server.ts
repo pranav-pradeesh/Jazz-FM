@@ -28,6 +28,9 @@ const isProduction = process.env.NODE_ENV === 'production';
 const STATE_FILE = process.env.STATE_FILE
   ? path.resolve(process.env.STATE_FILE)
   : path.resolve(process.cwd(), '.data', 'jazzfm-state.json');
+const ADMIN_CREDENTIALS_FILE = process.env.ADMIN_CREDENTIALS_FILE
+  ? path.resolve(process.env.ADMIN_CREDENTIALS_FILE)
+  : path.join(path.dirname(STATE_FILE), 'admin-credentials.json');
 
 // Authoritative server-side station store
 const stationsMap = new Map<string, Station>();
@@ -65,13 +68,16 @@ function savePersistedState(): void {
   try {
     const dir = path.dirname(STATE_FILE);
     if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
     const snapshot = Array.from(stationsMap.values()).map((s) => ({
       ...s,
       listenerCount: 0,
     }));
-    fs.writeFileSync(STATE_FILE, JSON.stringify(snapshot, null, 2), 'utf8');
+    fs.writeFileSync(STATE_FILE, JSON.stringify(snapshot, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
   } catch {
     // Non-fatal persistence error
   }
@@ -83,28 +89,92 @@ loadPersistedState();
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const adminSessions = new Map<string, { expiresAt: number }>();
 
-let claimedAdminHash: { salt: string; hashHex: string } | null = null;
+interface StoredAdminCredentials {
+  salt: string;
+  hashHex: string;
+}
 
-// Sliding-window rate limit for admin login/setup attempts
-const authAttempts = new Map<string, number[]>();
-const RATE_WINDOW_MS = 5 * 60 * 1000;
-const MAX_AUTH_ATTEMPTS = 12;
+let claimedAdminHash: StoredAdminCredentials | null = null;
 
-function isRateLimited(ipKey: string): boolean {
-  const now = Date.now();
-  const recent = (authAttempts.get(ipKey) ?? []).filter((ts) => now - ts < RATE_WINDOW_MS);
-  if (recent.length >= MAX_AUTH_ATTEMPTS) {
-    authAttempts.set(ipKey, recent);
-    return true;
+// Persist the first-time admin passcode hash so a server restart cannot reopen
+// the unauthenticated setup endpoint (which would allow anyone to claim admin).
+function loadAdminCredentials(): void {
+  try {
+    if (!fs.existsSync(ADMIN_CREDENTIALS_FILE)) return;
+    const raw = fs.readFileSync(ADMIN_CREDENTIALS_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoredAdminCredentials>;
+    if (
+      typeof parsed.salt === 'string' &&
+      /^[0-9a-f]{32}$/i.test(parsed.salt) &&
+      typeof parsed.hashHex === 'string' &&
+      /^[0-9a-f]{128}$/i.test(parsed.hashHex)
+    ) {
+      claimedAdminHash = { salt: parsed.salt, hashHex: parsed.hashHex };
+    }
+  } catch {
+    // Ignore unreadable or corrupt credential files; the env passcode still works.
   }
-  recent.push(now);
-  authAttempts.set(ipKey, recent);
-  return false;
 }
 
-function clearRateLimit(ipKey: string): void {
-  authAttempts.delete(ipKey);
+function saveAdminCredentials(): boolean {
+  if (!claimedAdminHash) return false;
+  try {
+    const dir = path.dirname(ADMIN_CREDENTIALS_FILE);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+    fs.writeFileSync(ADMIN_CREDENTIALS_FILE, JSON.stringify(claimedAdminHash, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
+
+loadAdminCredentials();
+
+interface WindowRateLimiter {
+  isLimited(key: string): boolean;
+  clear(key: string): void;
+}
+
+function createWindowRateLimiter(windowMs: number, maxAttempts: number): WindowRateLimiter {
+  const attempts = new Map<string, number[]>();
+
+  return {
+    isLimited(key: string): boolean {
+      const now = Date.now();
+      const recent = (attempts.get(key) ?? []).filter((ts) => now - ts < windowMs);
+      if (recent.length >= maxAttempts) {
+        attempts.set(key, recent);
+        return true;
+      }
+      recent.push(now);
+      attempts.set(key, recent);
+
+      // Keep the limiter map bounded when many distinct clients hit the server.
+      if (attempts.size > 10_000) {
+        for (const [existingKey, timestamps] of attempts) {
+          if (timestamps.every((ts) => now - ts >= windowMs)) {
+            attempts.delete(existingKey);
+          }
+        }
+      }
+      return false;
+    },
+    clear(key: string): void {
+      attempts.delete(key);
+    },
+  };
+}
+
+// Sliding-window limits for authentication, requests, voting, and metadata lookups.
+const authRateLimiter = createWindowRateLimiter(5 * 60 * 1000, 12);
+const requestRateLimiter = createWindowRateLimiter(60 * 1000, 15);
+const voteRateLimiter = createWindowRateLimiter(60 * 1000, 60);
+const metadataRateLimiter = createWindowRateLimiter(60 * 1000, 30);
 
 function getConfiguredEnvPasscode(): string {
   return (process.env.ADMIN_PASSCODE ?? '').trim();
@@ -140,8 +210,14 @@ function verifyAdminPasscode(candidate: string): boolean {
 }
 
 function createAdminToken(): string {
+  const now = Date.now();
+  for (const [existingToken, record] of adminSessions) {
+    if (record.expiresAt <= now) {
+      adminSessions.delete(existingToken);
+    }
+  }
   const token = crypto.randomBytes(32).toString('hex');
-  adminSessions.set(token, { expiresAt: Date.now() + SESSION_TTL_MS });
+  adminSessions.set(token, { expiresAt: now + SESSION_TTL_MS });
   return token;
 }
 
@@ -177,9 +253,28 @@ interface ClientSession {
   clientId: string;
   stationId: string;
   isAdmin: boolean;
+  adminToken: string | null;
+  messageWindowStart: number;
+  messageCount: number;
+  requestWindowStart: number;
+  requestCount: number;
+  voteWindowStart: number;
+  voteCount: number;
 }
 
 const clients = new Map<WebSocket, ClientSession>();
+
+// Revalidate the stored token on every privileged action so expired or
+// revoked admin sessions cannot keep controlling the queue over an open socket.
+function refreshSessionAdmin(session: ClientSession): boolean {
+  if (!session.adminToken || !isValidAdminToken(session.adminToken)) {
+    session.adminToken = null;
+    session.isAdmin = false;
+    return false;
+  }
+  session.isAdmin = true;
+  return true;
+}
 
 function recalculateListenerCounts(): void {
   const counts = new Map<string, number>();
@@ -213,7 +308,7 @@ function broadcastStationState(stationId: string): void {
     if (session.stationId === stationId) {
       sendJson(ws, {
         type: 'station:state',
-        station: sanitizeStationForRole(station, session.isAdmin),
+        station: sanitizeStationForRole(station, refreshSessionAdmin(session)),
       });
     }
     sendJson(ws, { type: 'stations:summary', stations: summaries });
@@ -230,7 +325,8 @@ function broadcastSummaries(): void {
 async function handleTrackRequest(
   stationId: string,
   clientId: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  isAdmin: boolean = false
 ): Promise<
   | { ok: true; track: ReturnType<typeof createQueueTrack>; station: Station }
   | { ok: false; status: number; error: string; errors?: Record<string, string> }
@@ -240,7 +336,8 @@ async function handleTrackRequest(
     return { ok: false, status: 404, error: 'Station not found.' };
   }
 
-  if (!station.requestsOpen) {
+  // Admins can keep adding tracks while listener requests are paused.
+  if (!station.requestsOpen && !isAdmin) {
     return {
       ok: false,
       status: 403,
@@ -355,7 +452,7 @@ async function startServer() {
 
   app.post('/api/admin/setup', (req, res) => {
     const ipKey = req.ip || 'unknown';
-    if (isRateLimited(ipKey)) {
+    if (authRateLimiter.isLimited(ipKey)) {
       res.status(429).json({ error: 'Too many attempts. Wait a few minutes and try again.' });
       return;
     }
@@ -373,11 +470,19 @@ async function startServer() {
 
     const salt = crypto.randomBytes(16).toString('hex');
     const derived = crypto.scryptSync(passcode, salt, 64);
+    const previousHash = claimedAdminHash;
     claimedAdminHash = {
       salt,
       hashHex: derived.toString('hex'),
     };
-    clearRateLimit(ipKey);
+    if (!saveAdminCredentials()) {
+      claimedAdminHash = previousHash;
+      res.status(500).json({
+        error: 'Could not save the admin passcode. Check server storage permissions.',
+      });
+      return;
+    }
+    authRateLimiter.clear(ipKey);
 
     const token = createAdminToken();
     res.status(201).json({
@@ -390,7 +495,7 @@ async function startServer() {
 
   app.post('/api/admin/login', (req, res) => {
     const ipKey = req.ip || 'unknown';
-    if (isRateLimited(ipKey)) {
+    if (authRateLimiter.isLimited(ipKey)) {
       res.status(429).json({ error: 'Too many sign-in attempts. Wait a few minutes and try again.' });
       return;
     }
@@ -406,7 +511,7 @@ async function startServer() {
       return;
     }
 
-    clearRateLimit(ipKey);
+    authRateLimiter.clear(ipKey);
     const token = createAdminToken();
     res.json({
       ok: true,
@@ -445,6 +550,11 @@ async function startServer() {
   });
 
   app.get('/api/youtube-metadata', async (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (metadataRateLimiter.isLimited(ipKey)) {
+      res.status(429).json({ error: 'Too many metadata lookups. Please wait a minute.' });
+      return;
+    }
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const metadata = await fetchYouTubeTrackMetadata(rawUrl);
     if (!metadata) {
@@ -455,15 +565,20 @@ async function startServer() {
   });
 
   app.post('/api/stations/:id/requests', async (req, res) => {
+    const isAdmin = isValidAdminToken(extractBearerToken(req));
+    const ipKey = req.ip || 'unknown';
+    if (!isAdmin && requestRateLimiter.isLimited(ipKey)) {
+      res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+      return;
+    }
     const clientId =
       (typeof req.body?.clientId === 'string' && req.body.clientId.trim()) ||
       `http-${crypto.randomUUID().slice(0, 8)}`;
-    const result = await handleTrackRequest(req.params.id, clientId, req.body ?? {});
+    const result = await handleTrackRequest(req.params.id, clientId, req.body ?? {}, isAdmin);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error, errors: result.errors });
       return;
     }
-    const isAdmin = isValidAdminToken(extractBearerToken(req));
     const safeTrack = isAdmin
       ? result.track
       : (() => {
@@ -478,6 +593,12 @@ async function startServer() {
   });
 
   app.post('/api/stations/:id/vote', (req, res) => {
+    const isAdmin = isValidAdminToken(extractBearerToken(req));
+    const ipKey = req.ip || 'unknown';
+    if (!isAdmin && voteRateLimiter.isLimited(ipKey)) {
+      res.status(429).json({ error: 'Too many votes. Please wait a minute and try again.' });
+      return;
+    }
     const trackId = typeof req.body?.trackId === 'string' ? req.body.trackId : '';
     const clientId = typeof req.body?.clientId === 'string' ? req.body.clientId : '';
     const direction = req.body?.direction === 'down' ? 'down' : 'up';
@@ -490,7 +611,6 @@ async function startServer() {
       res.status(result.status).json({ error: result.error });
       return;
     }
-    const isAdmin = isValidAdminToken(extractBearerToken(req));
     res.json({ ok: true, station: sanitizeStationForRole(result.station, isAdmin) });
   });
 
@@ -594,29 +714,17 @@ async function startServer() {
     res.json({ ok: true, station });
   });
 
+  // Plain HTTP requests to the socket endpoint are not meaningful.
+  app.get('/ws', (_req, res) => {
+    res.status(426).set('Upgrade', 'websocket').send('Upgrade Required');
+  });
+
   // Frontend middleware / static serving
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
-    });
-    app.get('/@vite/client', async (_req, res, next) => {
-      try {
-        const result = await vite.transformRequest('/@vite/client');
-        if (!result) {
-          next();
-          return;
-        }
-        const patched = result.code.replace(
-          'transport.connect(createHMRHandler(handleMessage))',
-          'void 0'
-        );
-        res.setHeader('Content-Type', 'application/javascript');
-        res.send(patched);
-      } catch (err) {
-        next(err);
-      }
     });
     app.use(vite.middlewares);
   } else {
@@ -633,7 +741,52 @@ async function startServer() {
   }
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  // Cap frame size so a client cannot force the server to buffer huge messages.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  // HMR is disabled, but Vite's dev client still opens a socket. Accept it and
+  // keep it idle so the browser console is not flooded with reconnect errors.
+  const viteHmrWss = new WebSocketServer({
+    noServer: true,
+    handleProtocols: () => 'vite-hmr',
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '/';
+    try {
+      pathname = new URL(req.url || '/', `http://localhost:${PORT}`).pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+
+    if (pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+      return;
+    }
+
+    if (!isProduction) {
+      viteHmrWss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on('message', (data) => {
+          try {
+            const message = JSON.parse(data.toString()) as { type?: unknown };
+            if (message.type === 'ping') {
+              ws.send(JSON.stringify({ type: 'pong' }));
+            }
+          } catch {
+            // Ignore malformed HMR frames.
+          }
+        });
+        ws.on('error', () => {
+          // Ignore idle HMR socket errors.
+        });
+      });
+      return;
+    }
+
+    socket.destroy();
+  });
 
   wss.on('connection', (ws, req) => {
     const reqUrl = new URL(req.url || '/ws', `http://localhost:${PORT}`);
@@ -641,7 +794,18 @@ async function startServer() {
     const requestedStationId = reqUrl.searchParams.get('stationId')?.trim() || 'jazz-fm';
     const stationId = stationsMap.has(requestedStationId) ? requestedStationId : 'jazz-fm';
 
-    clients.set(ws, { clientId, stationId, isAdmin: false });
+    clients.set(ws, {
+      clientId,
+      stationId,
+      isAdmin: false,
+      adminToken: null,
+      messageWindowStart: Date.now(),
+      messageCount: 0,
+      requestWindowStart: Date.now(),
+      requestCount: 0,
+      voteWindowStart: Date.now(),
+      voteCount: 0,
+    });
     recalculateListenerCounts();
 
     const activeStation = stationsMap.get(stationId)!;
@@ -672,6 +836,17 @@ async function startServer() {
       const session = clients.get(ws);
       if (!session) return;
 
+      const now = Date.now();
+      if (now - session.messageWindowStart >= 10_000) {
+        session.messageWindowStart = now;
+        session.messageCount = 0;
+      }
+      session.messageCount += 1;
+      if (session.messageCount > 100) {
+        sendJson(ws, { type: 'action:error', error: 'Too many messages. Please slow down.' });
+        return;
+      }
+
       const type = msg.type;
       const targetStationId =
         typeof msg.stationId === 'string' && stationsMap.has(msg.stationId)
@@ -680,7 +855,8 @@ async function startServer() {
 
       if (type === 'admin:auth') {
         const token = typeof msg.token === 'string' ? msg.token : '';
-        session.isAdmin = isValidAdminToken(token);
+        session.adminToken = isValidAdminToken(token) ? token : null;
+        session.isAdmin = session.adminToken !== null;
         const station = stationsMap.get(session.stationId);
         if (station) {
           sendJson(ws, {
@@ -694,6 +870,7 @@ async function startServer() {
 
       if (type === 'admin:logout') {
         session.isAdmin = false;
+        session.adminToken = null;
         const station = stationsMap.get(session.stationId);
         if (station) {
           sendJson(ws, {
@@ -723,23 +900,39 @@ async function startServer() {
       }
 
       if (type === 'request:submit') {
-        void handleTrackRequest(targetStationId, session.clientId, msg).then((result) => {
-          if (!result.ok) {
-            sendJson(ws, {
-              type: 'request:error',
-              error: result.error,
-              errors: result.errors ?? {},
-            });
-          } else {
-            const safeTrack = session.isAdmin
-              ? result.track
-              : (() => {
-                  const { youtubeUrl: _omit, ...rest } = result.track;
-                  return rest;
-                })();
-            sendJson(ws, { type: 'request:accepted', track: safeTrack });
+        const requesterIsAdmin = refreshSessionAdmin(session);
+        if (now - session.requestWindowStart >= 60_000) {
+          session.requestWindowStart = now;
+          session.requestCount = 0;
+        }
+        session.requestCount += 1;
+        if (!requesterIsAdmin && session.requestCount > 10) {
+          sendJson(ws, {
+            type: 'request:error',
+            error: 'Too many requests. Please wait a minute and try again.',
+            errors: {},
+          });
+          return;
+        }
+        void handleTrackRequest(targetStationId, session.clientId, msg, requesterIsAdmin).then(
+          (result) => {
+            if (!result.ok) {
+              sendJson(ws, {
+                type: 'request:error',
+                error: result.error,
+                errors: result.errors ?? {},
+              });
+            } else {
+              const safeTrack = requesterIsAdmin
+                ? result.track
+                : (() => {
+                    const { youtubeUrl: _omit, ...rest } = result.track;
+                    return rest;
+                  })();
+              sendJson(ws, { type: 'request:accepted', track: safeTrack });
+            }
           }
-        });
+        );
         return;
       }
 
@@ -747,6 +940,15 @@ async function startServer() {
         const trackId = typeof msg.trackId === 'string' ? msg.trackId : '';
         const direction: VoteDirection = msg.direction === 'down' ? 'down' : 'up';
         if (trackId) {
+          if (now - session.voteWindowStart >= 60_000) {
+            session.voteWindowStart = now;
+            session.voteCount = 0;
+          }
+          session.voteCount += 1;
+          if (session.voteCount > 60) {
+            sendJson(ws, { type: 'action:error', error: 'Too many votes. Please wait a minute.' });
+            return;
+          }
           const res = handleVote(targetStationId, trackId, session.clientId, direction);
           if (!res.ok) {
             sendJson(ws, { type: 'action:error', error: res.error });
@@ -765,7 +967,7 @@ async function startServer() {
         type === 'dj:toggleRequests' ||
         type === 'dj:toggleVoting'
       ) {
-        if (!session.isAdmin) {
+        if (!refreshSessionAdmin(session)) {
           sendJson(ws, { type: 'action:error', error: 'Admin sign-in required.' });
           return;
         }

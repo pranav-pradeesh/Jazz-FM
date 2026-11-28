@@ -37,9 +37,23 @@ Set an admin passcode in `.env` (see `.env.example`):
 ADMIN_PASSCODE=your-secure-passcode
 ```
 
+If `ADMIN_PASSCODE` is not set, the first visit to `/admin` creates one. The hashed passcode is persisted to `.data/admin-credentials.json` (gitignored) so it survives restarts.
+
+Run the unit tests:
+
+```bash
+npm test
+```
+
 Build and run in production mode:
 
 ```bash
 npm run build
 NODE_ENV=production npm start
+```
+
+On Windows PowerShell, set the environment variable first:
+
+```powershell
+$env:NODE_ENV = 'production'; npm start
 ```

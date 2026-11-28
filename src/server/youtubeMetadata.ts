@@ -18,7 +18,18 @@ interface CacheEntry {
 }
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 500;
 const metadataCache = new Map<string, CacheEntry>();
+
+function cacheMetadata(videoId: string, data: YouTubeTrackMetadata): void {
+  if (!metadataCache.has(videoId) && metadataCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = metadataCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      metadataCache.delete(oldestKey);
+    }
+  }
+  metadataCache.set(videoId, { expiresAt: Date.now() + CACHE_TTL_MS, data });
+}
 
 const BROWSER_HEADERS = {
   'User-Agent':
@@ -219,7 +230,7 @@ export async function fetchYouTubeTrackMetadata(
       title: apiResult.title,
       artist: apiResult.artist,
     };
-    metadataCache.set(videoId, { expiresAt: Date.now() + CACHE_TTL_MS, data });
+    cacheMetadata(videoId, data);
     return data;
   }
 
@@ -247,7 +258,7 @@ export async function fetchYouTubeTrackMetadata(
   };
 
   if (durationSec !== null || data.title !== null) {
-    metadataCache.set(videoId, { expiresAt: Date.now() + CACHE_TTL_MS, data });
+    cacheMetadata(videoId, data);
   }
 
   return data;
