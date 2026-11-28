@@ -112,7 +112,7 @@ export default function App() {
         )}
 
         <div className="w-full space-y-6">
-          {loading || !station ? (
+          {loading ? (
             <div
               aria-busy="true"
               aria-label="Loading Jazz FM studio"
@@ -123,6 +123,17 @@ export default function App() {
                 <div className="xl:col-span-7 h-96 rounded-xl border border-white/[0.08] bg-[#121216] animate-pulse" />
                 <div className="xl:col-span-5 h-96 rounded-xl border border-white/[0.08] bg-[#121216] animate-pulse" />
               </div>
+            </div>
+          ) : !station ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-6 text-sm text-red-200"
+            >
+              <p className="font-semibold text-white">Can't reach the Jazz FM backend.</p>
+              <p className="mt-1 text-red-200/80">
+                {actionError ?? 'No station data.'} Make sure the server is running
+                (<code>/api/stations</code> + <code>/ws</code>), then refresh.
+              </p>
             </div>
           ) : (
             <>

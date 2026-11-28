@@ -75,10 +75,11 @@ function savePersistedState(): void {
       ...s,
       listenerCount: 0,
     }));
-    fs.writeFileSync(STATE_FILE, JSON.stringify(snapshot, null, 2), {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
+    const payload = JSON.stringify(snapshot, null, 2);
+    // Atomic write: temp file + rename so a crash can't leave a torn state file.
+    const tmp = `${STATE_FILE}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, STATE_FILE);
   } catch {
     // Non-fatal persistence error
   }
@@ -124,10 +125,13 @@ function saveAdminCredentials(): boolean {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
-    fs.writeFileSync(ADMIN_CREDENTIALS_FILE, JSON.stringify(claimedAdminHash, null, 2), {
+    // Atomic write.
+    const tmp = `${ADMIN_CREDENTIALS_FILE}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(claimedAdminHash, null, 2), {
       encoding: 'utf8',
       mode: 0o600,
     });
+    fs.renameSync(tmp, ADMIN_CREDENTIALS_FILE);
     return true;
   } catch {
     return false;
@@ -458,7 +462,44 @@ function handleVote(
 
 async function startServer() {
   const app = express();
+  // Behind a platform proxy (Render/Vercel/etc.) use the real client IP for rate limiting.
+  app.set('trust proxy', 1);
   app.use(express.json());
+
+  // Security headers + CSP. CSP is production-only (Vite dev injects inline HMR).
+  const contentSecurityPolicy = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: https:",
+    "media-src 'self' blob:",
+    "connect-src 'self' ws: wss:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader(
+      'Permissions-Policy',
+      'geolocation=(), microphone=(), camera=(), usb=(), payment=(), fullscreen=(self), clipboard-write=(self)'
+    );
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    if (isProduction) {
+      res.setHeader('Content-Security-Policy', contentSecurityPolicy);
+    }
+    next();
+  });
+
+  // API responses are never cached.
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
   // --- Admin Auth Endpoints ---
   app.get('/api/admin/status', (req, res) => {
@@ -764,6 +805,7 @@ async function startServer() {
   });
 
   app.get('/api/playlist/:id/audio', async (req, res) => {
+    if (!requireAdmin(req, res)) return;
     try {
       const track = await findTrackById(req.params.id);
       if (!track) {

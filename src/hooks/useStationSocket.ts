@@ -23,7 +23,7 @@ function getOrCreateClientId(): string {
   }
 }
 
-export type ConnectionState = 'connecting' | 'connected' | 'reconnecting';
+export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'offline';
 
 export interface AdminNotification {
   id: string;
@@ -75,6 +75,7 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
   const activeStationIdRef = useRef<string>(initialStationId);
   const adminTokenRef = useRef<string | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptsRef = useRef<number>(0);
   const unmountedRef = useRef<boolean>(false);
 
   activeStationIdRef.current = activeStationId;
@@ -115,9 +116,12 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
         if (stationRes.ok) {
           const data = (await stationRes.json()) as { station: Station };
           setStation((prev) => (prev && prev.id === stationId ? prev : data.station));
+        } else {
+          setActionError('Could not reach Jazz FM backend (/api/stations).');
         }
       } catch {
-        // WebSocket connection will synchronize state once established
+        // Don't hang on the skeleton; surface error + let WebSocket retry.
+        setActionError('Could not reach Jazz FM backend. Check connection / API.');
       } finally {
         setLoading(false);
       }
@@ -142,6 +146,7 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
         return;
       }
       setConnectionState('connected');
+      reconnectAttemptsRef.current = 0; // reset backoff on successful connect
       setActionError(null);
       if (adminTokenRef.current) {
         ws.send(JSON.stringify({ type: 'admin:auth', token: adminTokenRef.current }));
@@ -205,10 +210,19 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
 
     ws.onclose = () => {
       if (unmountedRef.current) return;
+      reconnectAttemptsRef.current += 1;
+      const MAX_RECONNECT = 10;
+      if (reconnectAttemptsRef.current > MAX_RECONNECT) {
+        setConnectionState('offline'); // stop console spam; caller can retry
+        return;
+      }
       setConnectionState('reconnecting');
+      // Exponential backoff + jitter.
+      const base = Math.min(1500 * 2 ** (reconnectAttemptsRef.current - 1), 15000);
+      const delay = base + Math.random() * 500;
       reconnectTimerRef.current = window.setTimeout(() => {
         connect();
-      }, 1500);
+      }, delay);
     };
 
     ws.onerror = () => {
