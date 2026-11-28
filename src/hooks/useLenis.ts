@@ -23,7 +23,8 @@ export function useLenis(): void {
     });
 
     const raf = (time: number) => {
-      lenis.raf(time);
+      // GSAP ticker time is in SECONDS; Lenis expects milliseconds.
+      lenis.raf(time * 1000);
     };
 
     // Drive Lenis from GSAP's ticker for a single RAF loop.
