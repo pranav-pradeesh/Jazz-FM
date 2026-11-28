@@ -18,6 +18,10 @@ export function LoadingScreen({ onDone }: LoadingScreenProps) {
   const ringRef = useRef<HTMLSpanElement | null>(null);
   const labelRef = useRef<HTMLParagraphElement | null>(null);
   const doneRef = useRef(false);
+  // Keep latest callback in a ref so a changing `onDone` identity (parent
+  // re-render) never restarts/rebuilds the timeline.
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
 
   useLayoutEffect(() => {
     const prefersReducedMotion = window.matchMedia(
@@ -28,7 +32,7 @@ export function LoadingScreen({ onDone }: LoadingScreenProps) {
       const finish = () => {
         if (doneRef.current) return;
         doneRef.current = true;
-        onDone();
+        onDoneRef.current();
       };
 
       if (prefersReducedMotion) {
@@ -83,7 +87,9 @@ export function LoadingScreen({ onDone }: LoadingScreenProps) {
     }, rootRef);
 
     return () => ctx.revert();
-  }, [onDone]);
+    // Run once; `onDone` is read from a ref to avoid restarting on parent re-renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div
