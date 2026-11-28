@@ -5,7 +5,9 @@ import { HeaderBar } from './components/HeaderBar';
 import { LiveQueueList } from './components/LiveQueueList';
 import { NowPlayingDeck } from './components/NowPlayingDeck';
 import { RequestFormPanel } from './components/RequestFormPanel';
+import { LoadingScreen } from './components/LoadingScreen';
 import { useStationSocket } from './hooks/useStationSocket';
+import { useLenis } from './hooks/useLenis';
 
 export default function App() {
   const {
@@ -32,7 +34,11 @@ export default function App() {
 
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [splashDone, setSplashDone] = useState(false);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Smooth scrolling (Lenis) + GSAP ticker integration.
+  useLenis();
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -77,6 +83,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0A0A0C] text-[#F4F4F6]">
+      {!splashDone && <LoadingScreen onDone={() => setSplashDone(true)} />}
       <HeaderBar onFocusRequestForm={handleFocusRequestForm} />
 
       <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
