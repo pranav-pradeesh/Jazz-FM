@@ -6,6 +6,8 @@ import { LiveQueueList } from './components/LiveQueueList';
 import { NowPlayingDeck } from './components/NowPlayingDeck';
 import { RequestFormPanel } from './components/RequestFormPanel';
 import { LoadingScreen } from './components/LoadingScreen';
+import { AdminRequestToast } from './components/AdminRequestToast';
+import { AdminPlaylistPanel } from './components/AdminPlaylistPanel';
 import { useStationSocket } from './hooks/useStationSocket';
 import { useLenis } from './hooks/useLenis';
 
@@ -17,7 +19,12 @@ export default function App() {
     connectionState,
     actionError,
     clearActionError,
+    adminNotifications,
+    dismissAdminNotification,
+    clearAdminNotifications,
     adminStatus,
+    adminToken,
+    addPlaylistTrack,
     setupAdminPasscode,
     loginAdmin,
     logoutAdmin,
@@ -136,6 +143,14 @@ export default function App() {
                 />
               )}
 
+              {adminStatus.isAdmin && (
+                <AdminPlaylistPanel
+                  stationId={station.id}
+                  adminToken={adminToken}
+                  onAddPlaylistTrack={addPlaylistTrack}
+                />
+              )}
+
               <NowPlayingDeck
                 station={station}
                 nowMs={nowMs}
@@ -194,6 +209,14 @@ export default function App() {
         onSetupPasscode={setupAdminPasscode}
         onLogin={loginAdmin}
       />
+
+      {adminStatus.isAdmin && (
+        <AdminRequestToast
+          notifications={adminNotifications}
+          onDismiss={dismissAdminNotification}
+          onClear={clearAdminNotifications}
+        />
+      )}
     </div>
   );
 }

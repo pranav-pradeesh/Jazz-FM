@@ -22,6 +22,7 @@ import {
 } from './src/shared/queueLogic.ts';
 import { createInitialStations } from './src/shared/seedStations.ts';
 import { fetchYouTubeTrackMetadata } from './src/server/youtubeMetadata.ts';
+import { findTrackById, getCover, resolveAudioPath, scanPlaylist } from './src/server/localPlaylist.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
@@ -322,6 +323,15 @@ function broadcastSummaries(): void {
   }
 }
 
+/** Send a message only to currently-authenticated admin sessions. */
+function notifyAdmins(payload: unknown): void {
+  for (const [ws, session] of clients.entries()) {
+    if (refreshSessionAdmin(session)) {
+      sendJson(ws, payload);
+    }
+  }
+}
+
 async function handleTrackRequest(
   stationId: string,
   clientId: string,
@@ -401,6 +411,17 @@ async function handleTrackRequest(
   station.queue = sortQueue([...station.queue, track]);
   savePersistedState();
   broadcastStationState(stationId);
+
+  // Admins-only popup notification for every queue request (not for admin-added tracks).
+  if (!isAdmin) {
+    notifyAdmins({
+      type: 'queue:request',
+      stationId,
+      track: track,
+      requestedBy: track.requestedBy,
+      at: track.createdAt,
+    });
+  }
 
   return { ok: true, track, station };
 }
@@ -709,6 +730,90 @@ async function startServer() {
       return;
     }
     station.votingEnabled = !station.votingEnabled;
+    savePersistedState();
+    broadcastStationState(station.id);
+    res.json({ ok: true, station });
+  });
+
+  // --- Connected local playlist (offline USB / PLAYLIST_DIR) ---
+  app.get('/api/playlist', async (req, res) => {
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    try {
+      const tracks = await scanPlaylist(force);
+      const isAdmin = isValidAdminToken(extractBearerToken(req));
+      res.json({
+        ok: true,
+        count: tracks.length,
+        playlistConfigured: Boolean((process.env.PLAYLIST_DIR ?? '').trim()),
+        tracks: tracks.map((t) => (isAdmin ? t : { ...t, localPath: undefined })),
+      });
+    } catch {
+      res.status(500).json({ error: 'Could not read playlist.' });
+    }
+  });
+
+  app.get('/api/playlist/:id/cover', (req, res) => {
+    const cover = getCover(req.params.id);
+    if (!cover) {
+      res.status(404).json({ error: 'Cover not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', cover.mime);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(cover.data);
+  });
+
+  app.get('/api/playlist/:id/audio', async (req, res) => {
+    try {
+      const track = await findTrackById(req.params.id);
+      if (!track) {
+        res.status(404).json({ error: 'Track not found.' });
+        return;
+      }
+      const filePath = resolveAudioPath(track);
+      if (!filePath) {
+        res.status(404).json({ error: 'Audio file not available.' });
+        return;
+      }
+      res.sendFile(filePath);
+    } catch {
+      res.status(500).json({ error: 'Could not stream audio.' });
+    }
+  });
+
+  app.post('/api/stations/:id/dj/add-playlist', async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const station = stationsMap.get(req.params.id);
+    if (!station) {
+      res.status(404).json({ error: 'Station not found.' });
+      return;
+    }
+    const trackId = typeof req.body?.trackId === 'string' ? req.body.trackId : '';
+    const playlistTrack = await findTrackById(trackId);
+    if (!playlistTrack) {
+      res.status(404).json({ error: 'Playlist track not found.' });
+      return;
+    }
+    const clientId =
+      (typeof req.body?.clientId === 'string' && req.body.clientId.trim()) || 'admin';
+    const track = {
+      id: `pl-${crypto.randomUUID().slice(0, 8)}`,
+      title: playlistTrack.title,
+      artist: playlistTrack.artist,
+      coverUrl: playlistTrack.coverUrl ?? undefined,
+      source: 'playlist' as const,
+      localPath: playlistTrack.localPath,
+      durationSec: playlistTrack.durationSec,
+      requestedBy: typeof req.body?.requestedBy === 'string' ? req.body.requestedBy : 'Jazz FM Studio',
+      requesterId: clientId,
+      dedication: typeof req.body?.dedication === 'string' ? req.body.dedication : '',
+      createdAt: Date.now(),
+      upvoters: [clientId],
+      downvoters: [],
+      votes: 1,
+      status: 'approved' as const,
+    };
+    station.queue = sortQueue([...station.queue, track]);
     savePersistedState();
     broadcastStationState(station.id);
     res.json({ ok: true, station });

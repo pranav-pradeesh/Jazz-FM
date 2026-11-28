@@ -25,6 +25,16 @@ function getOrCreateClientId(): string {
 
 export type ConnectionState = 'connecting' | 'connected' | 'reconnecting';
 
+export interface AdminNotification {
+  id: string;
+  kind: 'queue:request';
+  stationId: string;
+  title: string;
+  artist: string;
+  requestedBy: string;
+  at: number;
+}
+
 export interface SubmitRequestResponse {
   ok: boolean;
   track?: QueueTrack;
@@ -51,6 +61,7 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
   const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
   const [loading, setLoading] = useState<boolean>(true);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [adminNotifications, setAdminNotifications] = useState<AdminNotification[]>([]);
 
   // Admin session token held strictly in JS/React memory (never localStorage/sessionStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -156,6 +167,36 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
           }
         } else if (payload.type === 'action:error' && typeof payload.error === 'string') {
           setActionError(payload.error);
+        } else if (payload.type === 'queue:request') {
+          // Admins-only (server sends this only to admin sessions).
+          const track = (payload.track ?? {}) as Record<string, unknown>;
+          const note: AdminNotification = {
+            id: `qn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            kind: 'queue:request',
+            stationId: typeof payload.stationId === 'string' ? payload.stationId : '',
+            title: typeof track.title === 'string' ? track.title : 'Untitled',
+            artist: typeof track.artist === 'string' ? track.artist : 'Unknown artist',
+            requestedBy:
+              typeof payload.requestedBy === 'string'
+                ? payload.requestedBy
+                : typeof track.requestedBy === 'string'
+                  ? track.requestedBy
+                  : 'Listener',
+            at: typeof payload.at === 'number' ? payload.at : Date.now(),
+          };
+          setAdminNotifications((prev) => [note, ...prev].slice(0, 20));
+          if (
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted'
+          ) {
+            try {
+              new Notification(`New queue request`, {
+                body: `${note.title} — ${note.artist} · by ${note.requestedBy}`,
+              });
+            } catch {
+              // ignore notification errors
+            }
+          }
         }
       } catch {
         // Ignore malformed socket frames
@@ -474,6 +515,26 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
     }
   }, [authHeaders, sendWsMessage]);
 
+  const addPlaylistTrack = useCallback(
+    async (trackId: string): Promise<boolean> => {
+      const res = await fetch(
+        `/api/stations/${encodeURIComponent(activeStationIdRef.current)}/dj/add-playlist`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders() },
+          body: JSON.stringify({ trackId, clientId }),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { station: Station };
+        setStation(data.station);
+        return true;
+      }
+      return false;
+    },
+    [authHeaders, clientId]
+  );
+
   const djToggleVoting = useCallback(async () => {
     const sent = sendWsMessage({
       type: 'dj:toggleVoting',
@@ -543,6 +604,10 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
     connectionState,
     actionError,
     clearActionError: () => setActionError(null),
+    adminNotifications,
+    dismissAdminNotification: (id: string) =>
+      setAdminNotifications((prev) => prev.filter((n) => n.id !== id)),
+    clearAdminNotifications: () => setAdminNotifications([]),
     adminStatus,
     refreshAdminStatus: fetchAdminStatus,
     setupAdminPasscode,
@@ -558,5 +623,8 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
     djClearQueue,
     djToggleRequests,
     djToggleVoting,
+    addPlaylistTrack,
+    adminToken,
+    authHeaders,
   };
 }

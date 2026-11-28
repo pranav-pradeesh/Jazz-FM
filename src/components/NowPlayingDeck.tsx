@@ -37,13 +37,13 @@ export function NowPlayingDeck({
       className="rounded-xl border border-white/[0.08] bg-[#121216] p-5 sm:p-6"
     >
       <div className="flex flex-col md:flex-row md:items-start gap-5 sm:gap-6">
-        {/* Station Artwork / Broadcast Mark */}
+        {/* Current song cover, falling back to station logo */}
         <div className="w-full md:w-48 lg:w-56 shrink-0">
-          {station.logoUrl ? (
+          {(np?.coverUrl || station.logoUrl) ? (
             <div className="w-full h-36 sm:h-40 md:h-auto md:aspect-square rounded-lg bg-black border border-white/10 overflow-hidden flex items-center justify-center p-3">
               <img
-                src={station.logoUrl}
-                alt={`${station.name} ${station.frequency} FM official broadcast logo`}
+                src={(np?.coverUrl || station.logoUrl) || undefined}
+                alt={np?.coverUrl ? `${np.title} cover art` : `${station.name} ${station.frequency} FM official broadcast logo`}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-contain"
               />
@@ -145,6 +145,27 @@ export function NowPlayingDeck({
                   </span>
                 </div>
               </div>
+
+              {/* What's next */}
+              {station.queue.length > 0 && (
+                <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#0A0A0C] p-3 flex items-center gap-3">
+                  {station.queue[0].coverUrl ? (
+                    <img
+                      src={station.queue[0].coverUrl}
+                      alt=""
+                      className="w-9 h-9 rounded object-cover shrink-0"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <span className="w-9 h-9 rounded bg-white/[0.06] shrink-0" aria-hidden="true" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-zinc-400">What's next</div>
+                    <div className="text-sm text-white truncate">{station.queue[0].title}</div>
+                    <div className="text-xs text-zinc-400 truncate">{station.queue[0].artist}</div>
+                  </div>
+                </div>
+              )}
 
               {/* Laptop Playback Link + Admin Deck Actions */}
               {isAdmin && (

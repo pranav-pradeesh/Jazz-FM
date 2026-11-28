@@ -8,6 +8,12 @@ export interface QueueTrack {
   title: string;
   artist: string;
   youtubeUrl?: string;
+  /** Cover art URL (embedded art served by the server, or remote). */
+  coverUrl?: string;
+  /** Where the track came from. 'playlist' = connected local playlist; 'request' = outside-playlist request. */
+  source?: 'playlist' | 'request';
+  /** Local file path for playlist tracks (admin-only; stripped for non-admins like youtubeUrl). */
+  localPath?: string;
   durationSec: number;
   requestedBy: string;
   requesterId: string;
@@ -24,6 +30,9 @@ export interface NowPlayingTrack {
   title: string;
   artist: string;
   youtubeUrl?: string;
+  coverUrl?: string;
+  source?: 'playlist' | 'request';
+  localPath?: string;
   durationSec: number;
   startedAt: number;
   requestedBy: string;
@@ -253,13 +262,13 @@ export function sanitizeStationForRole(station: Station, isAdmin: boolean): Stat
     ...station,
     nowPlaying: station.nowPlaying
       ? (() => {
-          const { youtubeUrl: _omit, ...rest } = station.nowPlaying;
+          const { youtubeUrl: _omitYt, localPath: _omitLocal, ...rest } = station.nowPlaying;
           return rest;
         })()
       : null,
-    queue: station.queue.map(({ youtubeUrl: _omit, ...rest }) => rest),
+    queue: station.queue.map(({ youtubeUrl: _omitYt, localPath: _omitLocal, ...rest }) => rest),
     history: station.history.map(({ youtubeUrl: _omit, ...rest }) => rest),
-    crate: station.crate.map(({ youtubeUrl: _omit, ...rest }) => rest),
+    crate: station.crate.map(({ youtubeUrl: _omitYt, ...rest }) => rest),
   };
 }
 
