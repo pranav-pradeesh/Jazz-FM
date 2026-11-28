@@ -1,11 +1,45 @@
-<div align="center">
+# Jazz FM — Live Request & Queue Studio
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Live radio listener music request and queue management web application for **Jazz FM**.
 
-  <h1>Built with AI Studio</h2>
+## Features
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Listener Dashboard**:
+  - **Now Playing**: Displays the current track, artist, and remaining time alongside the Jazz FM logo.
+  - **Up Next**: Real-time synchronized queue showing upcoming tracks and how many songs are ahead of each track.
+  - **Request Track**: Listeners submit their name and a YouTube / YouTube Music link. Track length (and song title/artist when left blank) is detected automatically from the link.
+  - **Songs Before Yours**: Shows how many songs are waiting before a listener's track both before and after submitting.
+- **Hidden Admin Studio Panel**:
+  - Protected behind passcode authentication (`ADMIN_PASSCODE` or first-time setup).
+  - View sender names and copy/open YouTube Music links for laptop playback.
+  - Manage requests (`Approve`, `Set Pending`, `Play Now`, `Remove`, `Play Next Track`, `Stop Playing`, `Clear Queue`).
+  - Toggle listener requests (`Open`/`Paused`) and listener voting (`Enable Voting`/`Disable Voting`).
+  - View the **Recently Played** log (last 5 tracks played or removed from the queue).
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Where to Open the Admin Panel
 
-</div>
+The admin sign-in is hidden from public listeners. Open it using any of these methods:
+
+- Visit `/admin` (for example, `http://localhost:3000/admin`)
+- Visit `/?admin=1`
+- Press `Ctrl + Shift + A` (Windows/Linux) or `Cmd + Shift + A` (macOS)
+
+## Local Development & Production
+
+```bash
+npm install
+npm run dev
+```
+
+Set an admin passcode in `.env` (see `.env.example`):
+
+```env
+ADMIN_PASSCODE=your-secure-passcode
+```
+
+Build and run in production mode:
+
+```bash
+npm run build
+NODE_ENV=production npm start
+```

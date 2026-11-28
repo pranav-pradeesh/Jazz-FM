@@ -1,0 +1,562 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  QueueTrack,
+  SongRequestInput,
+  Station,
+  StationSummary,
+  VoteDirection,
+} from '../shared/queueLogic';
+
+const CLIENT_ID_STORAGE_KEY = 'wavequeue_client_id';
+
+function getOrCreateClientId(): string {
+  try {
+    const existing = window.localStorage.getItem(CLIENT_ID_STORAGE_KEY);
+    if (existing && existing.trim().length >= 4) {
+      return existing;
+    }
+    const created = `listener-${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, created);
+    return created;
+  } catch {
+    return `listener-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+export type ConnectionState = 'connecting' | 'connected' | 'reconnecting';
+
+export interface SubmitRequestResponse {
+  ok: boolean;
+  track?: QueueTrack;
+  error?: string;
+  errors?: Record<string, string>;
+}
+
+export interface AdminStatus {
+  isAdmin: boolean;
+  setupRequired: boolean;
+  envConfigured: boolean;
+}
+
+export interface AdminAuthResponse {
+  ok: boolean;
+  error?: string;
+}
+
+export function useStationSocket(initialStationId: string = 'jazz-fm') {
+  const [clientId] = useState<string>(() => getOrCreateClientId());
+  const [activeStationId, setActiveStationId] = useState<string>(initialStationId);
+  const [stationsSummary, setStationsSummary] = useState<StationSummary[]>([]);
+  const [station, setStation] = useState<Station | null>(null);
+  const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
+  const [loading, setLoading] = useState<boolean>(true);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // Admin session token held strictly in JS/React memory (never localStorage/sessionStorage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminStatus, setAdminStatus] = useState<AdminStatus>({
+    isAdmin: false,
+    setupRequired: false,
+    envConfigured: false,
+  });
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const activeStationIdRef = useRef<string>(initialStationId);
+  const adminTokenRef = useRef<string | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const unmountedRef = useRef<boolean>(false);
+
+  activeStationIdRef.current = activeStationId;
+  adminTokenRef.current = adminToken;
+
+  const authHeaders = useCallback((): Record<string, string> => {
+    const token = adminTokenRef.current;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }, []);
+
+  const fetchAdminStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/status', {
+        headers: authHeaders(),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as AdminStatus;
+        setAdminStatus(data);
+      }
+    } catch {
+      // Ignore transient status fetch failure
+    }
+  }, [authHeaders]);
+
+  const fetchInitialData = useCallback(
+    async (stationId: string) => {
+      try {
+        const [summariesRes, stationRes] = await Promise.all([
+          fetch('/api/stations'),
+          fetch(`/api/stations/${encodeURIComponent(stationId)}`, {
+            headers: authHeaders(),
+          }),
+        ]);
+        if (summariesRes.ok) {
+          const data = (await summariesRes.json()) as { stations: StationSummary[] };
+          setStationsSummary((prev) => (prev.length > 0 ? prev : data.stations));
+        }
+        if (stationRes.ok) {
+          const data = (await stationRes.json()) as { station: Station };
+          setStation((prev) => (prev && prev.id === stationId ? prev : data.station));
+        }
+      } catch {
+        // WebSocket connection will synchronize state once established
+      } finally {
+        setLoading(false);
+      }
+    },
+    [authHeaders]
+  );
+
+  const connect = useCallback(() => {
+    if (unmountedRef.current) return;
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws?clientId=${encodeURIComponent(
+      clientId
+    )}&stationId=${encodeURIComponent(activeStationIdRef.current)}`;
+
+    const ws = new WebSocket(wsUrl);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      if (unmountedRef.current) {
+        ws.close();
+        return;
+      }
+      setConnectionState('connected');
+      setActionError(null);
+      if (adminTokenRef.current) {
+        ws.send(JSON.stringify({ type: 'admin:auth', token: adminTokenRef.current }));
+      }
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data as string) as Record<string, unknown>;
+        if (payload.type === 'station:state' && payload.station) {
+          const incoming = payload.station as Station;
+          if (incoming.id === activeStationIdRef.current) {
+            setStation(incoming);
+            setLoading(false);
+          }
+        } else if (payload.type === 'stations:summary' && Array.isArray(payload.stations)) {
+          setStationsSummary(payload.stations as StationSummary[]);
+        } else if (payload.type === 'admin:authResult') {
+          const ok = Boolean(payload.isAdmin);
+          if (!ok && adminTokenRef.current) {
+            setAdminToken(null);
+            setAdminStatus((prev) => ({ ...prev, isAdmin: false }));
+          }
+        } else if (payload.type === 'action:error' && typeof payload.error === 'string') {
+          setActionError(payload.error);
+        }
+      } catch {
+        // Ignore malformed socket frames
+      }
+    };
+
+    ws.onclose = () => {
+      if (unmountedRef.current) return;
+      setConnectionState('reconnecting');
+      reconnectTimerRef.current = window.setTimeout(() => {
+        connect();
+      }, 1500);
+    };
+
+    ws.onerror = () => {
+      ws.close();
+    };
+  }, [clientId]);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    void fetchAdminStatus();
+    void fetchInitialData(activeStationIdRef.current);
+    connect();
+
+    return () => {
+      unmountedRef.current = true;
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+      }
+      wsRef.current?.close();
+    };
+  }, [connect, fetchAdminStatus, fetchInitialData]);
+
+  const sendWsMessage = useCallback((payload: Record<string, unknown>): boolean => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+      return true;
+    }
+    return false;
+  }, []);
+
+  const setupAdminPasscode = useCallback(
+    async (passcode: string): Promise<AdminAuthResponse> => {
+      try {
+        const res = await fetch('/api/admin/setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passcode }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          token?: string;
+          setupRequired?: boolean;
+          error?: string;
+        };
+        if (!res.ok || !data.token) {
+          await fetchAdminStatus();
+          return { ok: false, error: data.error || 'Could not configure admin passcode.' };
+        }
+        adminTokenRef.current = data.token;
+        setAdminToken(data.token);
+        setAdminStatus((prev) => ({
+          ...prev,
+          isAdmin: true,
+          setupRequired: false,
+        }));
+        sendWsMessage({ type: 'admin:auth', token: data.token });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Network error while setting admin passcode.' };
+      }
+    },
+    [fetchAdminStatus, sendWsMessage]
+  );
+
+  const loginAdmin = useCallback(
+    async (passcode: string): Promise<AdminAuthResponse> => {
+      try {
+        const res = await fetch('/api/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passcode }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          token?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.token) {
+          return { ok: false, error: data.error || 'Invalid admin passcode.' };
+        }
+        adminTokenRef.current = data.token;
+        setAdminToken(data.token);
+        setAdminStatus((prev) => ({
+          ...prev,
+          isAdmin: true,
+          setupRequired: false,
+        }));
+        sendWsMessage({ type: 'admin:auth', token: data.token });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Network error while signing in.' };
+      }
+    },
+    [sendWsMessage]
+  );
+
+  const logoutAdmin = useCallback(async () => {
+    const token = adminTokenRef.current;
+    adminTokenRef.current = null;
+    setAdminToken(null);
+    setAdminStatus((prev) => ({ ...prev, isAdmin: false }));
+    sendWsMessage({ type: 'admin:logout' });
+
+    try {
+      if (token) {
+        await fetch('/api/admin/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+    } catch {
+      // Ignore network errors during sign-out
+    }
+  }, [sendWsMessage]);
+
+  const selectStation = useCallback(
+    async (stationId: string) => {
+      setActiveStationId(stationId);
+      activeStationIdRef.current = stationId;
+      setActionError(null);
+
+      const sent = sendWsMessage({ type: 'station:join', stationId });
+      if (!sent) {
+        setLoading(true);
+        await fetchInitialData(stationId);
+      }
+    },
+    [fetchInitialData, sendWsMessage]
+  );
+
+  const submitRequest = useCallback(
+    async (input: SongRequestInput): Promise<SubmitRequestResponse> => {
+      setActionError(null);
+      try {
+        const response = await fetch(
+          `/api/stations/${encodeURIComponent(activeStationIdRef.current)}/requests`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders(),
+            },
+            body: JSON.stringify({ ...input, clientId }),
+          }
+        );
+        const data = (await response.json()) as {
+          ok?: boolean;
+          track?: QueueTrack;
+          station?: Station;
+          error?: string;
+          errors?: Record<string, string>;
+        };
+        if (!response.ok) {
+          return {
+            ok: false,
+            error: data.error || 'Could not submit song request.',
+            errors: data.errors,
+          };
+        }
+        if (data.station) {
+          setStation(data.station);
+        }
+        return { ok: true, track: data.track };
+      } catch {
+        return { ok: false, error: 'Network error while sending request. Please try again.' };
+      }
+    },
+    [authHeaders, clientId]
+  );
+
+  const castVote = useCallback(
+    async (trackId: string, direction: VoteDirection) => {
+      setActionError(null);
+      const sent = sendWsMessage({
+        type: 'track:vote',
+        stationId: activeStationIdRef.current,
+        trackId,
+        direction,
+      });
+      if (!sent) {
+        const res = await fetch(
+          `/api/stations/${encodeURIComponent(activeStationIdRef.current)}/vote`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders(),
+            },
+            body: JSON.stringify({ trackId, clientId, direction }),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { station: Station };
+          setStation(data.station);
+        }
+      }
+    },
+    [authHeaders, clientId, sendWsMessage]
+  );
+
+  const djApprove = useCallback(
+    async (trackId: string, status: 'pending' | 'approved') => {
+      const sent = sendWsMessage({
+        type: 'dj:approve',
+        stationId: activeStationIdRef.current,
+        trackId,
+        status,
+      });
+      if (!sent) {
+        const res = await fetch(
+          `/api/stations/${encodeURIComponent(activeStationIdRef.current)}/dj/approve`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders(),
+            },
+            body: JSON.stringify({ trackId, status }),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { station: Station };
+          setStation(data.station);
+        }
+      }
+    },
+    [authHeaders, sendWsMessage]
+  );
+
+  const djAdvance = useCallback(
+    async (trackId?: string) => {
+      const sent = sendWsMessage({
+        type: 'dj:advance',
+        stationId: activeStationIdRef.current,
+        trackId,
+      });
+      if (!sent) {
+        const res = await fetch(
+          `/api/stations/${encodeURIComponent(activeStationIdRef.current)}/dj/advance`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders(),
+            },
+            body: JSON.stringify({ trackId }),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { station: Station };
+          setStation(data.station);
+        }
+      }
+    },
+    [authHeaders, sendWsMessage]
+  );
+
+  const djRemove = useCallback(
+    async (trackId: string) => {
+      const sent = sendWsMessage({
+        type: 'dj:remove',
+        stationId: activeStationIdRef.current,
+        trackId,
+      });
+      if (!sent) {
+        const res = await fetch(
+          `/api/stations/${encodeURIComponent(activeStationIdRef.current)}/dj/remove`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders(),
+            },
+            body: JSON.stringify({ trackId }),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { station: Station };
+          setStation(data.station);
+        }
+      }
+    },
+    [authHeaders, sendWsMessage]
+  );
+
+  const djToggleRequests = useCallback(async () => {
+    const sent = sendWsMessage({
+      type: 'dj:toggleRequests',
+      stationId: activeStationIdRef.current,
+    });
+    if (!sent) {
+      const res = await fetch(
+        `/api/stations/${encodeURIComponent(activeStationIdRef.current)}/dj/toggle-requests`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { station: Station };
+        setStation(data.station);
+      }
+    }
+  }, [authHeaders, sendWsMessage]);
+
+  const djToggleVoting = useCallback(async () => {
+    const sent = sendWsMessage({
+      type: 'dj:toggleVoting',
+      stationId: activeStationIdRef.current,
+    });
+    if (!sent) {
+      const res = await fetch(
+        `/api/stations/${encodeURIComponent(activeStationIdRef.current)}/dj/toggle-voting`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { station: Station };
+        setStation(data.station);
+      }
+    }
+  }, [authHeaders, sendWsMessage]);
+
+  const djStopPlaying = useCallback(async () => {
+    const sent = sendWsMessage({
+      type: 'dj:stopPlaying',
+      stationId: activeStationIdRef.current,
+    });
+    if (!sent) {
+      const res = await fetch(
+        `/api/stations/${encodeURIComponent(activeStationIdRef.current)}/dj/stop-playing`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { station: Station };
+        setStation(data.station);
+      }
+    }
+  }, [authHeaders, sendWsMessage]);
+
+  const djClearQueue = useCallback(async () => {
+    const sent = sendWsMessage({
+      type: 'dj:clearQueue',
+      stationId: activeStationIdRef.current,
+    });
+    if (!sent) {
+      const res = await fetch(
+        `/api/stations/${encodeURIComponent(activeStationIdRef.current)}/dj/clear-queue`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { station: Station };
+        setStation(data.station);
+      }
+    }
+  }, [authHeaders, sendWsMessage]);
+
+  return {
+    clientId,
+    activeStationId,
+    stationsSummary,
+    station,
+    loading,
+    connectionState,
+    actionError,
+    clearActionError: () => setActionError(null),
+    adminStatus,
+    refreshAdminStatus: fetchAdminStatus,
+    setupAdminPasscode,
+    loginAdmin,
+    logoutAdmin,
+    selectStation,
+    submitRequest,
+    castVote,
+    djApprove,
+    djAdvance,
+    djRemove,
+    djStopPlaying,
+    djClearQueue,
+    djToggleRequests,
+    djToggleVoting,
+  };
+}

@@ -1,0 +1,8 @@
+{
+  "name": "JazzFM",
+  "description": "Jazz FM live listener music request queue, automatic YouTube Music duration detection, and studio broadcast dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
