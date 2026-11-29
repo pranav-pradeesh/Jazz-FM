@@ -538,21 +538,16 @@ async function handleTrackRequest(
     };
   }
 
-  // Automatically detect duration (and optional title/artist if blank) from the YouTube link
-  const detected = await fetchYouTubeTrackMetadata(validation.value.youtubeUrl);
-  const resolvedValue = {
-    ...validation.value,
-    durationSec:
-      detected?.durationSec ??
-      (typeof body.durationSec === 'number' && Number.isFinite(body.durationSec)
-        ? validation.value.durationSec
-        : 225),
-    title: rawTitle || detected?.title || validation.value.title,
-    artist: rawArtist || detected?.artist || validation.value.artist,
-  };
-
+  // Realtime + fast: enqueue and broadcast IMMEDIATELY. We don't block the
+  // response on slow YouTube metadata lookups; enrichment happens in the
+  // background and re-broadcasts when it arrives.
   const track = createQueueTrack(
-    resolvedValue,
+    {
+      ...validation.value,
+      title: rawTitle || validation.value.title,
+      artist: rawArtist || validation.value.artist,
+      durationSec: validation.value.durationSec,
+    },
     clientId,
     Date.now(),
     `req-${crypto.randomUUID().slice(0, 8)}`
@@ -573,7 +568,67 @@ async function handleTrackRequest(
     });
   }
 
+  // Background realtime enrichment: fill in duration + title/artist from the
+  // YouTube link, then re-broadcast. Never blocks the initial response.
+  void enrichTrackMetadata(
+    stationId,
+    track.id,
+    validation.value.youtubeUrl,
+    rawTitle,
+    rawArtist
+  );
+
   return { ok: true, track, station };
+}
+
+/**
+ * Best-effort async metadata enrichment for an already-queued track. Updates
+ * duration + fills blank title/artist, persists, and re-broadcasts. Safe if
+ * the track has since been removed or the lookup fails.
+ */
+async function enrichTrackMetadata(
+  stationId: string,
+  trackId: string,
+  youtubeUrl: string,
+  rawTitle: string,
+  rawArtist: string
+): Promise<void> {
+  try {
+    const detected = await fetchYouTubeTrackMetadata(youtubeUrl);
+    if (!detected) return;
+
+    const station = stationsMap.get(stationId);
+    if (!station) return;
+    const current = station.queue.find((t) => t.id === trackId);
+    if (!current) return; // removed/advanced meanwhile
+
+    const nextTitle = rawTitle || detected.title || current.title;
+    const nextArtist = rawArtist || detected.artist || current.artist;
+    const nextDuration =
+      typeof detected.durationSec === 'number' && detected.durationSec > 0
+        ? detected.durationSec
+        : current.durationSec;
+
+    if (
+      nextTitle === current.title &&
+      nextArtist === current.artist &&
+      nextDuration === current.durationSec
+    ) {
+      return;
+    }
+
+    const updated = {
+      ...current,
+      title: nextTitle,
+      artist: nextArtist,
+      durationSec: nextDuration,
+    };
+    station.queue = sortQueue(station.queue.map((t) => (t.id === trackId ? updated : t)));
+    savePersistedState();
+    broadcastStationState(stationId);
+  } catch {
+    /* best-effort enrichment; ignore */
+  }
 }
 
 function handleVote(

@@ -72,6 +72,7 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
   });
 
   const wsRef = useRef<WebSocket | null>(null);
+  const pendingRequestRef = useRef<((result: SubmitRequestResponse) => void) | null>(null);
   const activeStationIdRef = useRef<string>(initialStationId);
   const adminTokenRef = useRef<string | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -172,6 +173,19 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
           }
         } else if (payload.type === 'action:error' && typeof payload.error === 'string') {
           setActionError(payload.error);
+        } else if (payload.type === 'request:accepted') {
+          const track = payload.track as QueueTrack;
+          pendingRequestRef.current?.({ ok: true, track });
+          pendingRequestRef.current = null;
+        } else if (payload.type === 'request:error') {
+          const errors = payload.errors as Record<string, string> | undefined;
+          pendingRequestRef.current?.({
+            ok: false,
+            error:
+              typeof payload.error === 'string' ? payload.error : 'Could not submit song request.',
+            errors,
+          });
+          pendingRequestRef.current = null;
         } else if (payload.type === 'queue:request') {
           // Admins-only (server sends this only to admin sessions).
           const track = (payload.track ?? {}) as Record<string, unknown>;
@@ -209,6 +223,11 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
     };
 
     ws.onclose = () => {
+      // Fail any in-flight realtime request so callers can fall back.
+      if (pendingRequestRef.current) {
+        pendingRequestRef.current({ ok: false, error: 'Connection lost. Please try again.' });
+        pendingRequestRef.current = null;
+      }
       if (unmountedRef.current) return;
       reconnectAttemptsRef.current += 1;
       const MAX_RECONNECT = 10;
@@ -240,6 +259,10 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
       unmountedRef.current = true;
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
+      }
+      if (pendingRequestRef.current) {
+        pendingRequestRef.current({ ok: false, error: 'Connection closed.' });
+        pendingRequestRef.current = null;
       }
       wsRef.current?.close();
     };
@@ -357,41 +380,81 @@ export function useStationSocket(initialStationId: string = 'jazz-fm') {
   const submitRequest = useCallback(
     async (input: SongRequestInput): Promise<SubmitRequestResponse> => {
       setActionError(null);
-      try {
-        const response = await fetch(
-          `/api/stations/${encodeURIComponent(activeStationIdRef.current)}/requests`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...authHeaders(),
-            },
-            body: JSON.stringify({ ...input, clientId }),
-          }
-        );
-        const data = (await response.json()) as {
-          ok?: boolean;
-          track?: QueueTrack;
-          station?: Station;
-          error?: string;
-          errors?: Record<string, string>;
-        };
-        if (!response.ok) {
-          return {
-            ok: false,
-            error: data.error || 'Could not submit song request.',
-            errors: data.errors,
+      const stationId = activeStationIdRef.current;
+
+      // HTTP fallback (used if the realtime socket isn't open or times out).
+      const httpSubmit = async (): Promise<SubmitRequestResponse> => {
+        try {
+          const response = await fetch(
+            `/api/stations/${encodeURIComponent(stationId)}/requests`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...authHeaders(),
+              },
+              body: JSON.stringify({ ...input, clientId }),
+            }
+          );
+          const data = (await response.json()) as {
+            ok?: boolean;
+            track?: QueueTrack;
+            station?: Station;
+            error?: string;
+            errors?: Record<string, string>;
           };
+          if (!response.ok) {
+            return {
+              ok: false,
+              error: data.error || 'Could not submit song request.',
+              errors: data.errors,
+            };
+          }
+          if (data.station) {
+            setStation(data.station);
+          }
+          return { ok: true, track: data.track };
+        } catch {
+          return { ok: false, error: 'Network error while sending request. Please try again.' };
         }
-        if (data.station) {
-          setStation(data.station);
-        }
-        return { ok: true, track: data.track };
-      } catch {
-        return { ok: false, error: 'Network error while sending request. Please try again.' };
+      };
+
+      // Realtime first: send over the live WebSocket for fastest delivery +
+      // realtime updates; resolve on `request:accepted` / `request:error`.
+      const sentRealtime = sendWsMessage({
+        type: 'request:submit',
+        stationId,
+        title: input.title,
+        artist: input.artist,
+        youtubeUrl: input.youtubeUrl,
+        requestedBy: input.requestedBy,
+        dedication: input.dedication,
+        durationSec: input.durationSec,
+        clientId,
+      });
+
+      if (sentRealtime) {
+        return await new Promise<SubmitRequestResponse>((resolve) => {
+          // Cancel any superseded pending request.
+          pendingRequestRef.current?.({ ok: false, error: 'Superseded by a newer request.' });
+
+          const timer = window.setTimeout(() => {
+            if (pendingRequestRef.current) {
+              pendingRequestRef.current = null;
+              void httpSubmit().then(resolve); // fall back if no realtime ack
+            }
+          }, 8000);
+
+          pendingRequestRef.current = (result) => {
+            window.clearTimeout(timer);
+            resolve(result);
+          };
+        });
       }
+
+      return httpSubmit();
     },
-    [authHeaders, clientId]
+    [authHeaders, clientId, sendWsMessage]
   );
 
   const castVote = useCallback(

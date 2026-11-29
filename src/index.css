@@ -109,17 +109,21 @@
 /* Real, audio-reactive mode: heights come from live audio analysis (Web Audio
    AnalyserNode). No keyframes; inline transforms follow frequency + beat. */
 .live-eq--reactive .live-eq__bar {
-  animation: none;
+  animation-name: none;
+  animation-duration: 0s;
   opacity: 1;
   transition: transform 70ms linear, opacity 200ms ease;
   transform-origin: 50% 100%;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* Kill the repeating keyframes fallback; keep real audio-reactive transforms. */
   .live-eq__bar {
     animation: none !important;
-    transform: scaleY(0.55) !important;
     opacity: 1 !important;
+  }
+  .live-eq:not(.live-eq--reactive) .live-eq__bar {
+    transform: scaleY(0.55);
   }
 }
 
