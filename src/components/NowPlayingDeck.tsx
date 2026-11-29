@@ -96,7 +96,7 @@ export function NowPlayingDeck({
                     }`}
                     aria-hidden="true"
                   />
-                  <span>{connectionState === 'connected' ? 'Live Sync' : 'Reconnecting'}</span>
+                  <span>{connectionState === 'connected' ? 'Live Sync' : 'Syncing'}</span>
                 </span>
               </div>
             </div>

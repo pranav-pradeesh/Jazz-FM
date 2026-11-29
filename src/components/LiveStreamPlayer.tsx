@@ -347,7 +347,7 @@ export function LiveStreamPlayer({
   const active = streamingLive;
   const reactive = active && realAudio;
   const statusLabel = !statusChecked
-    ? 'Checking stream…'
+    ? 'Syncing'
     : streamingLive
       ? 'Live'
       : 'Offline';
@@ -393,7 +393,7 @@ export function LiveStreamPlayer({
               ? 'Audio is streaming live right now.'
               : statusChecked
                 ? 'The live stream is offline. Check back soon.'
-                : 'Connecting to the live stream…'}
+                : 'Syncing…'}
           </p>
         </div>
 
