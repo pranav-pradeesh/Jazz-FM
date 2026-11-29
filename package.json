@@ -9,7 +9,7 @@
     "start": "tsx server.ts",
     "preview": "vite preview",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true});require('node:fs').rmSync('server.js',{force:true})\"",
-    "test": "tsx --test src/shared/queueLogic.test.ts src/server/localPlaylist.test.ts",
+    "test": "tsx --test src/shared/queueLogic.test.ts src/shared/liveStream.test.ts src/server/localPlaylist.test.ts",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

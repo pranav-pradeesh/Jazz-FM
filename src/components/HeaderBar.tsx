@@ -1,8 +1,9 @@
 interface HeaderBarProps {
   onFocusRequestForm: () => void;
+  isAdmin?: boolean;
 }
 
-export function HeaderBar({ onFocusRequestForm }: HeaderBarProps) {
+export function HeaderBar({ onFocusRequestForm, isAdmin = false }: HeaderBarProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#0A0A0C]/95 backdrop-blur-md">
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
@@ -20,12 +21,14 @@ export function HeaderBar({ onFocusRequestForm }: HeaderBarProps) {
           >
             Now Playing
           </a>
-          <a
-            href="#vote-queue"
-            className="hover:text-white transition-colors whitespace-nowrap shrink-0 py-1"
-          >
-            Up Next
-          </a>
+          {isAdmin && (
+            <a
+              href="#vote-queue"
+              className="hover:text-white transition-colors whitespace-nowrap shrink-0 py-1"
+            >
+              Up Next
+            </a>
+          )}
           <a
             href="#request-dashboard"
             className="hover:text-white transition-colors whitespace-nowrap shrink-0 py-1"
@@ -52,9 +55,11 @@ export function HeaderBar({ onFocusRequestForm }: HeaderBarProps) {
         <a href="#live-deck" className="hover:text-white whitespace-nowrap shrink-0 py-1">
           Now Playing
         </a>
-        <a href="#vote-queue" className="hover:text-white whitespace-nowrap shrink-0 py-1">
-          Up Next
-        </a>
+        {isAdmin && (
+          <a href="#vote-queue" className="hover:text-white whitespace-nowrap shrink-0 py-1">
+            Up Next
+          </a>
+        )}
         <a href="#request-dashboard" className="hover:text-white whitespace-nowrap shrink-0 py-1">
           Request Track
         </a>

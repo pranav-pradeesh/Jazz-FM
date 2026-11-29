@@ -52,6 +52,77 @@
   }
 }
 
+/* --- Live stream equalizer: repeating animation shown when streaming live --- */
+.live-eq {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  max-width: 420px;
+  height: 72px;
+  padding: 4px;
+  border-radius: 8px;
+  background: #0a0a0c;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  flex: 1 1 auto;
+  min-width: 160px;
+}
+
+.live-eq__bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  max-width: 10px;
+  height: 100%;
+  border-radius: 2px 2px 0 0;
+  background: var(--eq-color, #f5df00);
+  transform-origin: 50% 100%;
+  transform: scaleY(calc(var(--eq-scale, 0.4) * 0.25));
+  opacity: 0.45;
+  transition: opacity 300ms ease, transform 300ms ease;
+}
+
+.live-eq--active .live-eq__bar {
+  opacity: 1;
+  animation-name: live-eq-bounce;
+  animation-duration: var(--eq-duration, 1s);
+  animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  animation-iteration-count: infinite; /* repeating animation while live */
+  animation-direction: alternate;
+  animation-fill-mode: both;
+  animation-play-state: running;
+  animation-delay: var(--eq-delay, 0s);
+}
+
+@keyframes live-eq-bounce {
+  0% {
+    transform: scaleY(calc(var(--eq-scale, 0.4) * 0.18));
+  }
+  50% {
+    transform: scaleY(calc(var(--eq-scale, 0.4) + 0.55));
+  }
+  100% {
+    transform: scaleY(calc(var(--eq-scale, 0.4) * 0.5));
+  }
+}
+
+/* Real, audio-reactive mode: heights come from live audio analysis (Web Audio
+   AnalyserNode). No keyframes; inline transforms follow frequency + beat. */
+.live-eq--reactive .live-eq__bar {
+  animation: none;
+  opacity: 1;
+  transition: transform 70ms linear, opacity 200ms ease;
+  transform-origin: 50% 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-eq__bar {
+    animation: none !important;
+    transform: scaleY(0.55) !important;
+    opacity: 1 !important;
+  }
+}
+
 /* Lenis smooth scrolling (https://github.com/darkroomengineering/lenis) */
 html.lenis,
 html.lenis body {

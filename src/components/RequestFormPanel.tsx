@@ -204,7 +204,7 @@ export function RequestFormPanel({
     }
 
     setSuccessMessage(
-      `Added "${res.track?.title ?? title}" to Up Next.`
+      `Added "${res.track?.title ?? title}" to the request list.`
     );
     setTitle('');
     setArtist('');
@@ -232,17 +232,20 @@ export function RequestFormPanel({
           </p>
         </div>
 
-        <div className="sm:text-right shrink-0">
-          <div className="text-xs text-zinc-400">Songs Before Yours</div>
-          <div className="font-mono text-base font-semibold text-[#F5DF00] tabular-nums">
-            {songsAheadCount === 0
-              ? 'Next up'
-              : `${songsAheadCount} ${songsAheadCount === 1 ? 'song' : 'songs'}`}
+        {isAdmin && (
+          <div className="sm:text-right shrink-0">
+            <div className="text-xs text-zinc-400">Songs Before Yours</div>
+            <div className="font-mono text-base font-semibold text-[#F5DF00] tabular-nums">
+              {songsAheadCount === 0
+                ? 'Next up'
+                : `${songsAheadCount} ${songsAheadCount === 1 ? 'song' : 'songs'}`}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
-      {/* How Many Songs Are Before Your Song */}
+      {/* How Many Songs Are Before Your Song (admins only — listeners don't see what's next) */}
+      {isAdmin && (
       <div className="rounded-lg border border-white/[0.08] bg-[#0A0A0C] p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 text-xs text-zinc-300">
@@ -317,6 +320,7 @@ export function RequestFormPanel({
           </ol>
         )}
       </div>
+      )}
 
       {!station.requestsOpen && (
         <div
@@ -509,7 +513,7 @@ export function RequestFormPanel({
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                     {item.status === 'playing' ? (
                       <span className="font-mono text-[#F5DF00]">Playing now</span>
-                    ) : (
+                    ) : isAdmin ? (
                       <>
                         <span className="font-mono font-semibold text-[#F5DF00] tabular-nums">
                           {item.songsBeforeInQueue === 0
@@ -521,7 +525,7 @@ export function RequestFormPanel({
                         <span aria-hidden="true">·</span>
                         <span className="font-mono text-zinc-400 tabular-nums">{item.waitLabel}</span>
                       </>
-                    )}
+                    ) : null}
                     {isAdmin && (
                       <>
                         <span aria-hidden="true">·</span>

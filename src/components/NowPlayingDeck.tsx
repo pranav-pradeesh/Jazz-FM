@@ -32,7 +32,6 @@ export function NowPlayingDeck({
 
   return (
     <section
-      id="live-deck"
       aria-label="Currently Playing on Station"
       className="rounded-xl border border-white/[0.08] bg-[#121216] p-5 sm:p-6"
     >
@@ -141,31 +140,10 @@ export function NowPlayingDeck({
                     {formatDuration(elapsedSec)} / {formatDuration(np.durationSec)}
                   </span>
                   <span className="text-zinc-200">
-                    {formatDuration(remainingSec)} remaining before next track
+                    {formatDuration(remainingSec)} remaining
                   </span>
                 </div>
               </div>
-
-              {/* What's next */}
-              {station.queue.length > 0 && (
-                <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#0A0A0C] p-3 flex items-center gap-3">
-                  {station.queue[0].coverUrl ? (
-                    <img
-                      src={station.queue[0].coverUrl}
-                      alt=""
-                      className="w-9 h-9 rounded object-cover shrink-0"
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : (
-                    <span className="w-9 h-9 rounded bg-white/[0.06] shrink-0" aria-hidden="true" />
-                  )}
-                  <div className="min-w-0">
-                    <div className="text-[10px] uppercase tracking-wider text-zinc-400">What's next</div>
-                    <div className="text-sm text-white truncate">{station.queue[0].title}</div>
-                    <div className="text-xs text-zinc-400 truncate">{station.queue[0].artist}</div>
-                  </div>
-                </div>
-              )}
 
               {/* Laptop Playback Link + Admin Deck Actions */}
               {isAdmin && (
@@ -227,7 +205,7 @@ export function NowPlayingDeck({
                 Nothing Playing Right Now
               </h1>
               <p className="text-sm text-zinc-400">
-                Send a YouTube Music link in Request Track to queue the next song on {station.name}.
+                Send a YouTube Music link in Request Track to add a song to the queue on {station.name}.
               </p>
               {isAdmin && station.queue.length > 0 && (
                 <button

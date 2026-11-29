@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   advanceStationQueue,
@@ -21,6 +22,12 @@ import {
   VoteDirection,
 } from './src/shared/queueLogic.ts';
 import { createInitialStations } from './src/shared/seedStations.ts';
+import {
+  getIcecastStatusUrl,
+  getLiveStreamOrigin,
+  getStreamMountPath,
+  normalizeLiveStreamUrl,
+} from './src/shared/liveStream.ts';
 import { fetchYouTubeTrackMetadata } from './src/server/youtubeMetadata.ts';
 import { findTrackById, getCover, resolveAudioPath, scanPlaylist } from './src/server/localPlaylist.ts';
 
@@ -32,6 +39,145 @@ const STATE_FILE = process.env.STATE_FILE
 const ADMIN_CREDENTIALS_FILE = process.env.ADMIN_CREDENTIALS_FILE
   ? path.resolve(process.env.ADMIN_CREDENTIALS_FILE)
   : path.join(path.dirname(STATE_FILE), 'admin-credentials.json');
+
+// --- Live FM streaming (external audio source, e.g. Icecast MP3) ---
+const LIVE_STREAM_URL = normalizeLiveStreamUrl(
+  process.env.LIVE_STREAM_URL || process.env.VITE_LIVE_STREAM_URL
+);
+const LIVE_STREAM_ORIGIN = getLiveStreamOrigin(LIVE_STREAM_URL);
+const STREAM_STATUS_CACHE_TTL_MS = 5000;
+const STREAM_PROBE_TIMEOUT_MS = 5000;
+
+let cachedStreamStatus: { live: boolean; checkedAt: number } | null = null;
+let streamStatusInFlight: Promise<boolean> | null = null;
+
+/**
+ * fetch + consume body under a single timeout. The timer stays armed until
+ * `consume` finishes, so a hung body (e.g. a live stream) can't stall us.
+ */
+async function fetchWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  consume: (res: Response) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    return await consume(res);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}
+
+interface IcecastSource {
+  listenurl?: string;
+  server_type?: string;
+  content_type?: string;
+}
+
+/** Probe Icecast `/status-json.xsl` to see if our mount has a live source. */
+async function probeIcecastStatus(streamUrl: string): Promise<boolean> {
+  const statusUrl = getIcecastStatusUrl(streamUrl);
+  if (!statusUrl) return false;
+  try {
+    const list = await fetchWithTimeout(
+      statusUrl,
+      { headers: { accept: 'application/json' }, cache: 'no-store' },
+      STREAM_PROBE_TIMEOUT_MS,
+      async (res): Promise<IcecastSource[]> => {
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => {});
+          return [];
+        }
+        const data = (await res.json()) as {
+          icestats?: { source?: IcecastSource | IcecastSource[] | null };
+        };
+        const sources = data?.icestats?.source;
+        return Array.isArray(sources) ? sources : sources ? [sources] : [];
+      }
+    );
+    if (list.length === 0) return false;
+
+    const mount = getStreamMountPath(streamUrl);
+    const mountMatch = list.some((s) => {
+      const listenUrl = s.listenurl ?? '';
+      try {
+        return new URL(listenUrl).pathname === mount;
+      } catch {
+        return mount.length > 0 && listenUrl.endsWith(mount);
+      }
+    });
+    if (mountMatch) return true;
+
+    // Fall back to any active audio source if mount info isn't reported.
+    return list.some((s) =>
+      (s.server_type ?? s.content_type ?? '').toLowerCase().startsWith('audio')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Fallback probe: request a small byte range and confirm audio data flows. */
+async function probeStreamData(streamUrl: string): Promise<boolean> {
+  try {
+    return await fetchWithTimeout(
+      streamUrl,
+      { headers: { range: 'bytes=0-2047', accept: 'audio/*' }, cache: 'no-store' },
+      STREAM_PROBE_TIMEOUT_MS,
+      async (res): Promise<boolean> => {
+        if (!(res.status === 200 || res.status === 206)) {
+          await res.body?.cancel().catch(() => {});
+          return false;
+        }
+        const reader = res.body?.getReader();
+        if (!reader) return false;
+        try {
+          // Race the first chunk against the probe timeout — never block on a silent stream.
+          const read = await Promise.race([
+            reader.read(),
+            new Promise<null>((resolve) => {
+              const t = setTimeout(() => resolve(null), STREAM_PROBE_TIMEOUT_MS);
+              // Avoid keeping the event loop alive on this race timer.
+              (t as unknown as { unref?: () => void }).unref?.();
+            }),
+          ]);
+          if (!read) return false;
+          return !read.done && (read.value?.byteLength ?? 0) > 0;
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+      }
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the external live stream currently has an on-air source. */
+async function checkLiveStream(): Promise<boolean> {
+  const now = Date.now();
+  if (cachedStreamStatus && now - cachedStreamStatus.checkedAt < STREAM_STATUS_CACHE_TTL_MS) {
+    return cachedStreamStatus.live;
+  }
+  if (streamStatusInFlight) return streamStatusInFlight;
+
+  streamStatusInFlight = (async () => {
+    let live = await probeIcecastStatus(LIVE_STREAM_URL);
+    if (!live) {
+      live = await probeStreamData(LIVE_STREAM_URL);
+    }
+    cachedStreamStatus = { live, checkedAt: Date.now() };
+    return live;
+  })().finally(() => {
+    streamStatusInFlight = null;
+  });
+
+  return streamStatusInFlight;
+}
 
 // Authoritative server-side station store
 const stationsMap = new Map<string, Station>();
@@ -467,14 +613,16 @@ async function startServer() {
   app.use(express.json());
 
   // Security headers + CSP. CSP is production-only (Vite dev injects inline HMR).
+  // The live FM stream origin is allowed for media playback (+ connect for probes).
+  const streamOriginCsp = LIVE_STREAM_ORIGIN ? ` ${LIVE_STREAM_ORIGIN}` : '';
   const contentSecurityPolicy = [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: https:",
-    "media-src 'self' blob:",
-    "connect-src 'self' ws: wss:",
+    `media-src 'self' blob:${streamOriginCsp}`,
+    `connect-src 'self' ws: wss:${streamOriginCsp}`,
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -594,6 +742,63 @@ async function startServer() {
   // --- Station & Queue API Routes ---
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, stations: stationsMap.size });
+  });
+
+  // Live FM stream status: is the external stream on air right now?
+  app.get('/api/stream-status', async (_req, res) => {
+    try {
+      const live = await checkLiveStream();
+      res.json({
+        live,
+        streamUrl: LIVE_STREAM_URL,
+        checkedAt: Date.now(),
+      });
+    } catch {
+      res.status(200).json({ live: false, streamUrl: LIVE_STREAM_URL, checkedAt: Date.now() });
+    }
+  });
+
+  app.get('/api/stream-config', (_req, res) => {
+    res.json({ streamUrl: LIVE_STREAM_URL });
+  });
+
+  // Same-origin audio proxy for the live stream. Solves upstream CORS and lets
+  // the browser Web Audio API read samples for a real, audio-reactive
+  // visualizer. Streams through; aborts upstream when the client disconnects.
+  app.get('/api/stream-proxy', async (req, res) => {
+    const controller = new AbortController();
+    const abortUpstream = () => controller.abort();
+    req.on('close', abortUpstream);
+    res.on('close', abortUpstream);
+
+    try {
+      const upstream = await fetch(LIVE_STREAM_URL, {
+        signal: controller.signal,
+        headers: { accept: 'audio/*' },
+        cache: 'no-store',
+      });
+
+      if (!upstream.ok || !upstream.body) {
+        req.off('close', abortUpstream);
+        res.off('close', abortUpstream);
+        res.status(502).end();
+        return;
+      }
+
+      res.status(200);
+      res.setHeader('Content-Type', upstream.headers.get('content-type') ?? 'audio/mpeg');
+      res.setHeader('Cache-Control', 'no-cache, no-store');
+      res.setHeader('Access-Control-Allow-Origin', '*'); // same-origin anyway
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as Parameters<typeof Readable.fromWeb>[0]);
+      nodeStream.on('error', () => { try { res.end(); } catch { /* noop */ } });
+      nodeStream.pipe(res);
+      res.on('close', () => nodeStream.destroy());
+    } catch {
+      if (!res.headersSent) res.status(502);
+      try { res.end(); } catch { /* noop */ }
+    }
   });
 
   app.get('/api/stations', (_req, res) => {

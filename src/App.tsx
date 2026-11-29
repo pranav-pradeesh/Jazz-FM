@@ -4,6 +4,7 @@ import { AdminStudioPanel } from './components/AdminStudioPanel';
 import { HeaderBar } from './components/HeaderBar';
 import { LiveQueueList } from './components/LiveQueueList';
 import { NowPlayingDeck } from './components/NowPlayingDeck';
+import { LiveStreamPlayer } from './components/LiveStreamPlayer';
 import { RequestFormPanel } from './components/RequestFormPanel';
 import { LoadingScreen } from './components/LoadingScreen';
 import { AdminRequestToast } from './components/AdminRequestToast';
@@ -92,7 +93,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[#0A0A0C] text-[#F4F4F6]">
       {!splashDone && <LoadingScreen onDone={handleSplashDone} />}
-      <HeaderBar onFocusRequestForm={handleFocusRequestForm} />
+      <HeaderBar isAdmin={adminStatus.isAdmin} onFocusRequestForm={handleFocusRequestForm} />
 
       <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
         {actionError && (
@@ -112,6 +113,12 @@ export default function App() {
         )}
 
         <div className="w-full space-y-6">
+          {/* Live FM stream — repeating animation when on air; no "what's next" */}
+          <LiveStreamPlayer
+            stationName={station?.name ?? 'Jazz FM'}
+            accentHex={station?.accentHex ?? '#F5DF00'}
+          />
+
           {loading ? (
             <div
               aria-busy="true"
@@ -162,43 +169,58 @@ export default function App() {
                 />
               )}
 
-              <NowPlayingDeck
-                station={station}
-                nowMs={nowMs}
-                connectionState={connectionState}
-                isAdmin={adminStatus.isAdmin}
-                onAdvanceQueue={() => void djAdvance()}
-                onToggleRequests={() => void djToggleRequests()}
-              />
-
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-                <div className="xl:col-span-7 min-w-0">
-                  <LiveQueueList
+              {adminStatus.isAdmin ? (
+                <>
+                  {/* Admin: internal request queue management (not shown to listeners) */}
+                  <NowPlayingDeck
                     station={station}
-                    clientId={clientId}
                     nowMs={nowMs}
+                    connectionState={connectionState}
                     isAdmin={adminStatus.isAdmin}
-                    onLogoutAdmin={() => void logoutAdmin()}
-                    onToggleVoting={() => void djToggleVoting()}
-                    onVote={(trackId, direction) => void castVote(trackId, direction)}
-                    onDjApprove={(trackId, status) => void djApprove(trackId, status)}
-                    onDjPlayNow={(trackId) => void djAdvance(trackId)}
-                    onDjRemove={(trackId) => void djRemove(trackId)}
-                    onFocusRequestForm={handleFocusRequestForm}
+                    onAdvanceQueue={() => void djAdvance()}
+                    onToggleRequests={() => void djToggleRequests()}
                   />
-                </div>
 
-                <div className="xl:col-span-5 min-w-0">
-                  <RequestFormPanel
-                    station={station}
-                    clientId={clientId}
-                    nowMs={nowMs}
-                    isAdmin={adminStatus.isAdmin}
-                    titleInputRef={titleInputRef}
-                    onSubmitRequest={submitRequest}
-                  />
-                </div>
-              </div>
+                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+                    <div className="xl:col-span-7 min-w-0">
+                      <LiveQueueList
+                        station={station}
+                        clientId={clientId}
+                        nowMs={nowMs}
+                        isAdmin={adminStatus.isAdmin}
+                        onLogoutAdmin={() => void logoutAdmin()}
+                        onToggleVoting={() => void djToggleVoting()}
+                        onVote={(trackId, direction) => void castVote(trackId, direction)}
+                        onDjApprove={(trackId, status) => void djApprove(trackId, status)}
+                        onDjPlayNow={(trackId) => void djAdvance(trackId)}
+                        onDjRemove={(trackId) => void djRemove(trackId)}
+                        onFocusRequestForm={handleFocusRequestForm}
+                      />
+                    </div>
+
+                    <div className="xl:col-span-5 min-w-0">
+                      <RequestFormPanel
+                        station={station}
+                        clientId={clientId}
+                        nowMs={nowMs}
+                        isAdmin={adminStatus.isAdmin}
+                        titleInputRef={titleInputRef}
+                        onSubmitRequest={submitRequest}
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                /* Listeners: live stream + request form only — no "what's next" */
+                <RequestFormPanel
+                  station={station}
+                  clientId={clientId}
+                  nowMs={nowMs}
+                  isAdmin={adminStatus.isAdmin}
+                  titleInputRef={titleInputRef}
+                  onSubmitRequest={submitRequest}
+                />
+              )}
             </>
           )}
         </div>
