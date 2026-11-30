@@ -1,4 +1,4 @@
-import { ChangeEvent, CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, CSSProperties, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Radio, Volume2, VolumeX } from 'lucide-react';
 
 interface LiveStreamPlayerProps {
@@ -61,7 +61,7 @@ function mapBars(data: Uint8Array, count: number): number[] {
  * plays automatically on startup. A repeating CSS animation is the fallback
  * when the stream is live but no audio samples are readable.
  */
-export function LiveStreamPlayer({
+export const LiveStreamPlayer = memo(function LiveStreamPlayer({
   stationName = 'Jazz FM',
   accentHex = '#F5DF00',
 }: LiveStreamPlayerProps) {
@@ -84,13 +84,15 @@ export function LiveStreamPlayer({
   const [isLive, setIsLive] = useState(false);
   const [statusChecked, setStatusChecked] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const isPlayingRef = useRef(false);
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
 
-  // Visualizer output
-  const [levels, setLevels] = useState<number[]>(() => new Array(EQ_BAR_COUNT).fill(0));
-  const [beat, setBeat] = useState(0);
+  // Visualizer output. `realAudio` toggles a class; per-frame bar heights are
+  // written straight to the DOM (no React state) to avoid 60fps re-renders.
   const [realAudio, setRealAudio] = useState(false);
+  const eqRef = useRef<HTMLDivElement | null>(null);
+  const barElsRef = useRef<(HTMLSpanElement | null)[]>([]);
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -224,9 +226,32 @@ export function LiveStreamPlayer({
         beatPulseRef.current = isBeat ? 1 : beatPulseRef.current * 0.88;
 
         const hasEnergy = next.some((v) => v > 0.02);
-        setLevels(next);
-        setBeat(beatPulseRef.current);
-        setRealAudio(hasEnergy);
+        const activeNow = isLiveRef.current || isPlayingRef.current;
+        const reactiveNow = activeNow && hasEnergy;
+
+        // Drive bar heights directly on the DOM nodes (no React re-render).
+        const bars = barElsRef.current;
+        if (reactiveNow) {
+          for (let i = 0; i < EQ_BAR_COUNT; i++) {
+            const el = bars[i];
+            if (!el) continue;
+            const level = next[i] ?? 0;
+            const scaleY = Math.max(
+              0.06,
+              Math.min(1.15, level * 1.1 + level * beatPulseRef.current * 0.5 + 0.06)
+            );
+            el.style.transform = `scaleY(${scaleY})`;
+          }
+        } else {
+          for (let i = 0; i < EQ_BAR_COUNT; i++) {
+            const el = bars[i];
+            if (el) el.style.transform = '';
+          }
+        }
+        eqRef.current?.style.setProperty('--eq-beat', beatPulseRef.current.toFixed(3));
+
+        // Only trigger a React update when the reactive state actually flips.
+        setRealAudio((prev) => (prev === hasEnergy ? prev : hasEnergy));
       }
       rafRef.current = requestAnimationFrame(tick);
     };
@@ -256,19 +281,22 @@ export function LiveStreamPlayer({
     if (!audio) return;
 
     const onPlaying = () => {
+      isPlayingRef.current = true;
       setIsPlaying(true);
       clearReconnectTimer();
       ensureAudioGraph();
       void audioCtxRef.current?.resume().catch(() => {});
       startMeter();
     };
-    const onPause = () => setIsPlaying(false);
+    const onPause = () => { isPlayingRef.current = false; setIsPlaying(false); };
     const onCanPlay = () => void tryPlay();
     const onEnded = () => {
+      isPlayingRef.current = false;
       setIsPlaying(false);
       scheduleReconnect(); // live streams shouldn't end; re-attach if we're still live
     };
     const onError = () => {
+      isPlayingRef.current = false;
       setIsPlaying(false);
       setRealAudio(false);
       scheduleReconnect();
@@ -397,41 +425,27 @@ export function LiveStreamPlayer({
           </p>
         </div>
 
-        {/* Audio visualizer */}
+        {/* Audio visualizer — bar heights driven directly on the DOM in RAF */}
         <div
+          ref={eqRef}
           className={`live-eq ${active ? 'live-eq--active' : ''} ${reactive ? 'live-eq--reactive' : ''}`}
-          style={
-            {
-              '--eq-color': accentHex,
-              '--eq-beat': beat.toFixed(3),
-            } as CSSProperties
-          }
+          style={{ '--eq-color': accentHex } as CSSProperties}
           aria-hidden="true"
         >
-          {FALLBACK_BARS.map((fb, i) => {
-            const level = reactive ? levels[i] ?? 0 : 0;
-            const scaleY = reactive
-              ? Math.max(0.06, Math.min(1.15, level * 1.1 + level * beat * 0.5 + 0.06))
-              : undefined;
-            return (
-              <span
-                key={i}
-                className="live-eq__bar"
-                style={
-                  reactive
-                    ? ({
-                        '--eq-scale': fb.scale,
-                        transform: `scaleY(${scaleY})`,
-                      } as CSSProperties)
-                    : ({
-                        '--eq-scale': fb.scale,
-                        '--eq-duration': `${fb.duration}s`,
-                        '--eq-delay': `${fb.delay}s`,
-                      } as CSSProperties)
-                }
-              />
-            );
-          })}
+          {FALLBACK_BARS.map((fb, i) => (
+            <span
+              key={i}
+              className="live-eq__bar"
+              ref={(el) => { barElsRef.current[i] = el; }}
+              style={
+                {
+                  '--eq-scale': fb.scale,
+                  '--eq-duration': `${fb.duration}s`,
+                  '--eq-delay': `${fb.delay}s`,
+                } as CSSProperties
+              }
+            />
+          ))}
         </div>
 
         {/* No play/pause button — plays automatically. Mute + volume only. */}
@@ -478,4 +492,4 @@ export function LiveStreamPlayer({
       />
     </section>
   );
-}
+});

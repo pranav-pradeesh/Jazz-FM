@@ -211,14 +211,14 @@ test('applyVote toggles votes, prevents duplicate votes, and auto-approves at th
   assert.equal(step3.queue.find((t) => t.id === pendingTrackId)?.votes, 4);
 });
 
-test('validateSongRequest enforces sender name and valid YouTube URL while title is optional', () => {
+test('validateSongRequest requires a valid YouTube URL; sender name is optional; title optional', () => {
   const invalid = validateSongRequest({
     requestedBy: '',
     youtubeUrl: 'https://example.com',
   });
   assert.equal(invalid.ok, false);
   if (!invalid.ok) {
-    assert.ok(invalid.errors.requestedBy);
+    assert.equal(invalid.errors.requestedBy, undefined); // name no longer required
     assert.ok(invalid.errors.youtubeUrl);
     assert.equal(invalid.errors.title, undefined);
   }
@@ -233,6 +233,24 @@ test('validateSongRequest enforces sender name and valid YouTube URL while title
     assert.equal(nameAndLinkOnly.value.title, 'Request from Elena');
     assert.equal(nameAndLinkOnly.value.youtubeUrl, 'https://music.youtube.com/watch?v=zqNTltOGh5c');
   }
+
+  // No name at all -> ok, sender recorded as Anonymous, title fallback uses it.
+  const noName = validateSongRequest({
+    requestedBy: '',
+    youtubeUrl: 'music.youtube.com/watch?v=zqNTltOGh5c',
+  });
+  assert.equal(noName.ok, true);
+  if (noName.ok) {
+    assert.equal(noName.value.requestedBy, 'Anonymous');
+    assert.equal(noName.value.title, 'Request from Anonymous');
+  }
+
+  // Overlong name still rejected.
+  const tooLong = validateSongRequest({
+    requestedBy: 'x'.repeat(41),
+    youtubeUrl: 'music.youtube.com/watch?v=zqNTltOGh5c',
+  });
+  assert.equal(tooLong.ok, false);
 });
 
 test('computeTrackQueueTimings calculates exact wait seconds and tracks ahead', () => {

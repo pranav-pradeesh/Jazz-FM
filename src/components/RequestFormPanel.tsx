@@ -335,19 +335,18 @@ export function RequestFormPanel({
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <div>
           <label htmlFor="req-by" className="block text-xs font-medium text-zinc-300 mb-1.5">
-            Your Name <span className="text-[#F5DF00]">*</span>
+            Your Name <span className="text-zinc-500 font-normal">(optional)</span>
           </label>
           <input
             ref={titleInputRef}
             id="req-by"
             type="text"
-            required
             value={requestedBy}
             onChange={(e) => {
               setRequestedBy(e.target.value);
               if (fieldErrors.requestedBy) setFieldErrors((p) => ({ ...p, requestedBy: undefined }));
             }}
-            placeholder="Enter your name"
+            placeholder="Enter your name (optional)"
             aria-invalid={Boolean(fieldErrors.requestedBy)}
             className="w-full px-3.5 py-2.5 min-h-[42px] rounded-lg border border-white/12 bg-[#0A0A0C] text-base sm:text-sm text-white placeholder:text-zinc-500 focus:border-[#F5DF00] focus:outline-none"
           />

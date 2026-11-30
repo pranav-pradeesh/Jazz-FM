@@ -373,11 +373,8 @@ export function validateSongRequest(input: SongRequestInput): ValidationResult {
   const requestedBy = (input.requestedBy ?? '').trim();
   const dedication = (input.dedication ?? '').trim();
 
-  if (!requestedBy) {
-    errors.requestedBy = 'Enter your name.';
-  } else if (requestedBy.length < 2) {
-    errors.requestedBy = 'Name must be at least 2 characters.';
-  } else if (requestedBy.length > 40) {
+  // The sender name is optional; if provided it just has to be sane.
+  if (requestedBy.length > 40) {
     errors.requestedBy = 'Your name must be 40 characters or fewer.';
   }
 
@@ -413,10 +410,10 @@ export function validateSongRequest(input: SongRequestInput): ValidationResult {
   return {
     ok: true,
     value: {
-      title: titleRaw || `Request from ${requestedBy}`,
+      title: titleRaw || `Request from ${requestedBy || 'Anonymous'}`,
       artist: artist || 'YouTube Music Request',
       youtubeUrl: normalizedUrl,
-      requestedBy,
+      requestedBy: requestedBy || 'Anonymous',
       dedication,
       durationSec,
     },
